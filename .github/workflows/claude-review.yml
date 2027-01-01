@@ -151,7 +151,7 @@ jobs:
           # secrets. They are literals rather than `vars` because `vars` would
           # resolve in each calling repository. Never add an API key or OAuth
           # token next to them: it would silently take precedence.
-          anthropic_federation_rule_id: fdrl_015pPrkWAVLSZ38wp2962FCY
+          anthropic_federation_rule_id: fdrl_01XVfHZ2wsWkGGXfYPVMMN9j
           anthropic_organization_id: ea491cd2-3a32-4cad-8158-c66811322201
           anthropic_service_account_id: svac_01EuFCkuVfBTpP3NvT6AmveY
           anthropic_workspace_id: wrkspc_013oawZL7Kvy9KqfDWMya29N
