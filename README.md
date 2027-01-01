@@ -10,7 +10,8 @@ commit needed in the consumers.
 
 AI code review with
 [`anthropics/claude-code-action`](https://github.com/anthropics/claude-code-action),
-authenticated with a Claude Pro/Max subscription. It replaces the earlier
+authenticated to the Claude API with short-lived tokens (see
+[Authentication](#authentication)). It replaces the earlier
 Gemini review (`jgunnink/gemini-review-bot`). That bot sent the diff to Gemini
 Flash in one call and never saw the rest of the repository, so its reviews
 were shallow. Claude Code works as an agent. It checks out the PR head with
@@ -27,24 +28,59 @@ What the shared workflow adds on top of the action:
 - **A short tool allowlist.** The agent can read the checkout, run
   `gh pr view|diff|comment`, and post inline comments. It can do nothing else.
 - **`continue-on-error`**, with a note in the run summary when the review
-  fails. The review is advisory, so a usage limit or an expired token must
+  fails. The review is advisory, so a spend limit or a rejected token must
   never block a merge.
-- **A fork-PR guard.** Pull requests from forks don't get repository secrets.
+- **A fork-PR guard.** Pull requests from forks can't request an OIDC token.
   The workflow skips quietly instead of failing on something the contributor
   cannot fix.
 - **An author check on `/claude-review`.** Only `OWNER`, `MEMBER` and
-  `COLLABORATOR` comments trigger a review. A comment-triggered run has the
-  secret and checks out the PR head, and anyone can comment on a public repo.
+  `COLLABORATOR` comments trigger a review. A comment-triggered run can get
+  a Claude token and checks out the PR head, and anyone can comment on a public repo.
 - **A concurrency group**, so a new push cancels the review in flight instead
-  of spending usage on a superseded diff.
+  of paying for a superseded diff.
 
 | Input | Default | Purpose |
 | --- | --- | --- |
-| `model` | `claude-opus-5-5` | Review model. **Change it here to change it everywhere.** Switch to a Sonnet model if reviews use too much of the subscription. |
+| `model` | `claude-opus-5-5` | Review model. **Change it here to change it everywhere.** Switch to a Sonnet model if reviews cost too much. |
 | `max_turns` | `30` | Upper bound on agent turns per review. |
 
-Required secret: `claude_code_oauth_token`. Run `claude setup-token` locally
-once, then store the result as `CLAUDE_CODE_OAUTH_TOKEN` in each consumer.
+There are no required secrets. The caller must grant `id-token: write`.
+
+#### Authentication
+
+The workflow uses
+[Workload Identity Federation](https://platform.claude.com/docs/en/manage-claude/wif-providers/github-actions).
+The action requests a GitHub OIDC token for the job and exchanges it for a
+short-lived Anthropic token, so no consumer stores a Claude credential. Usage
+is billed to the Claude Console workspace at API rates, not to a Pro/Max
+subscription.
+
+The rule, organization, service account and workspace IDs are set in the
+shared workflow. They are identifiers, not secrets. What protects the
+workspace is the federation rule's match block, and since this repo is public,
+that rule has to be tight.
+
+The OIDC token describes the **calling** repository, not `ci-shared`, and its
+`sub` differs between `pull_request` runs and `/claude-review` comment runs.
+So match on the owner and on this exact workflow instead of on `sub`:
+
+```json
+{
+  "audience": "https://api.anthropic.com",
+  "claims": {
+    "repository_owner": "morgado-ricardo",
+    "job_workflow_ref": "morgado-ricardo/ci-shared/.github/workflows/claude-review.yml@refs/heads/main"
+  }
+}
+```
+
+This accepts every consumer and both events. It rejects other accounts that
+call this public workflow, and any other workflow in these repos. The scope
+`workspace:inference` is enough, as reviews only call the Messages API.
+
+If a review fails with a 401, the
+[authentication history](https://platform.claude.com/keys/workload-identity?tab=history)
+in the Claude Console shows which check rejected the token.
 
 #### Consuming it
 
@@ -74,21 +110,23 @@ jobs:
     uses: morgado-ricardo/ci-shared/.github/workflows/claude-review.yml@main
     # Granted here, not in the shared workflow: a called workflow can only
     # narrow the caller's permissions, never widen them. issues: write is for
-    # the summary comment (PR comments go through the issues API).
+    # the summary comment (PR comments go through the issues API), id-token:
+    # write is for authenticating to Claude.
     permissions:
       contents: read
       pull-requests: write
       issues: write
-    secrets:
-      claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      id-token: write
 ```
 
-Two things the consumer keeps for itself:
+The consumer keeps one thing for itself: `CLAUDE.md` or `REVIEW.md` at the
+repository root, with repo-specific review guidance. This replaces the old
+`.github/gemini-review.yml`. Delete that file when migrating.
 
-- `CLAUDE.md` or `REVIEW.md` at the repository root, with repo-specific
-  review guidance. This replaces the old `.github/gemini-review.yml`.
-  Delete that file when migrating.
-- The `CLAUDE_CODE_OAUTH_TOKEN` secret. Secrets never cross repositories.
+Callers written for the old `CLAUDE_CODE_OAUTH_TOKEN` setup need
+`id-token: write` added. Until then their reviews are skipped with a warning.
+The `claude_code_oauth_token` secret is still accepted but ignored, so drop the
+`secrets:` block from the caller, then delete the repository secret.
 
 Comment `/claude-review` on a pull request to re-run a review.
 `issue_comment` is not a pull-request event, so GitHub runs the caller
